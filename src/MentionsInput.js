@@ -1,4 +1,4 @@
-import React, { Children } from 'react'
+import React, { Children, useState, useEffect, useRef, useCallback } from 'react'
 import {
   applyChangeToValue,
   countSuggestions,
@@ -104,10 +104,8 @@ const propTypes = {
   ]).isRequired,
 }
 
-class MentionsInput extends React.Component {
-  static propTypes = propTypes
-
-  static defaultProps = {
+const MentionsInput = (props) => {
+  const defaultProps = {
     ignoreAccents: false,
     singleLine: false,
     allowSuggestionsAboveCursor: false,
@@ -116,84 +114,54 @@ class MentionsInput extends React.Component {
     onBlur: () => null,
   }
 
-  constructor(props) {
-    super(props)
-    this.suggestions = {}
-    this.uuidSuggestionsOverlay = Math.random()
-      .toString(16)
-      .substring(2)
+  const mergedProps = { ...defaultProps, ...props }
 
-    this.handleCopy = this.handleCopy.bind(this)
-    this.handleCut = this.handleCut.bind(this)
-    this.handlePaste = this.handlePaste.bind(this)
+  const [suggestions, setSuggestions] = useState({})
+  const [focusIndex, setFocusIndex] = useState(0)
+  const [selectionStart, setSelectionStart] = useState(null)
+  const [selectionEnd, setSelectionEnd] = useState(null)
+  const [caretPosition, setCaretPosition] = useState(null)
+  const [suggestionsPosition, setSuggestionsPosition] = useState({})
+  const [setSelectionAfterHandlePaste, setSetSelectionAfterHandlePaste] = useState(false)
+  const [setSelectionAfterMentionChange, setSetSelectionAfterMentionChange] = useState(false)
+  const [scrollFocusedIntoView, setScrollFocusedIntoView] = useState(false)
 
-    this.state = {
-      focusIndex: 0,
+  const suggestionsRef = useRef({})
+  const queryIdRef = useRef(0)
+  const uuidSuggestionsOverlay = useRef(Math.random().toString(16).substring(2))
+  const containerElementRef = useRef(null)
+  const inputElementRef = useRef(null)
+  const highlighterElementRef = useRef(null)
+  const suggestionsElementRef = useRef(null)
+  const suggestionsMouseDownRef = useRef(false)
 
-      selectionStart: null,
-      selectionEnd: null,
+  useEffect(() => {
+    updateSuggestionsPosition()
+  }, [])
 
-      suggestions: {},
-
-      caretPosition: null,
-      suggestionsPosition: {},
-
-      setSelectionAfterHandlePaste: false,
-    }
-  }
-
-  componentDidMount() {
-    document.addEventListener('copy', this.handleCopy)
-    document.addEventListener('cut', this.handleCut)
-    document.addEventListener('paste', this.handlePaste)
-
-    this.updateSuggestionsPosition()
-  }
-
-  componentDidUpdate(prevProps, prevState) {
-    // Update position of suggestions unless this componentDidUpdate was
-    // triggered by an update to suggestionsPosition.
-    if (prevState.suggestionsPosition === this.state.suggestionsPosition) {
-      this.updateSuggestionsPosition()
-    }
-
+  useEffect(() => {
     // maintain selection in case a mention is added/removed causing
     // the cursor to jump to the end
-    if (this.state.setSelectionAfterMentionChange) {
-      this.setState({ setSelectionAfterMentionChange: false })
-      this.setSelection(this.state.selectionStart, this.state.selectionEnd)
+    if (setSelectionAfterMentionChange) {
+      setSetSelectionAfterMentionChange(false)
+      setSelection(selectionStart, selectionEnd)
     }
-    if (this.state.setSelectionAfterHandlePaste) {
-      this.setState({ setSelectionAfterHandlePaste: false })
-      this.setSelection(this.state.selectionStart, this.state.selectionEnd)
+    if (setSelectionAfterHandlePaste) {
+      setSetSelectionAfterHandlePaste(false)
+      setSelection(selectionStart, selectionEnd)
     }
+  }, [setSelectionAfterMentionChange, setSelectionAfterHandlePaste])
+
+  const setContainerElement = (el) => {
+    containerElementRef.current = el
   }
 
-  componentWillUnmount() {
-    document.removeEventListener('copy', this.handleCopy)
-    document.removeEventListener('cut', this.handleCut)
-    document.removeEventListener('paste', this.handlePaste)
-  }
-
-  render() {
-    return (
-      <div ref={this.setContainerElement} {...this.props.style}>
-        {this.renderControl()}
-        {this.renderSuggestionsOverlay()}
-      </div>
-    )
-  }
-
-  setContainerElement = (el) => {
-    this.containerElement = el
-  }
-
-  getInputProps = () => {
-    let { readOnly, disabled, style } = this.props
+  const getInputProps = () => {
+    let { readOnly, disabled, style } = mergedProps
 
     // pass all props that neither we, nor substyle, consume through to the input control
     let props = omit(
-      this.props,
+      mergedProps,
       ['style', 'classNames', 'className'], // substyle props
       keys(propTypes)
     )
@@ -202,61 +170,64 @@ class MentionsInput extends React.Component {
       ...props,
       ...style('input'),
 
-      value: this.getPlainText(),
-      onScroll: this.updateHighlighterScroll,
+      value: getPlainTextValue(),
+      onScroll: updateHighlighterScroll,
 
       ...(!readOnly &&
         !disabled && {
-          onChange: this.handleChange,
-          onSelect: this.handleSelect,
-          onKeyDown: this.handleKeyDown,
-          onBlur: this.handleBlur,
-          onCompositionStart: this.handleCompositionStart,
-          onCompositionEnd: this.handleCompositionEnd,
+          onChange: handleChange,
+          onSelect: handleSelect,
+          onKeyDown: handleKeyDown,
+          onBlur: handleBlur,
+          onCompositionStart: handleCompositionStart,
+          onCompositionEnd: handleCompositionEnd,
+          onPaste: handlePaste,
+          onCut: handleCut,
+          onCopy: handleCopy,
         }),
 
-      ...(this.isOpened() && {
+      ...(isOpened() && {
         role: 'combobox',
-        'aria-controls': this.uuidSuggestionsOverlay,
+        'aria-controls': uuidSuggestionsOverlay.current,
         'aria-expanded': true,
         'aria-autocomplete': 'list',
         'aria-haspopup': 'listbox',
         'aria-activedescendant': getSuggestionHtmlId(
-          this.uuidSuggestionsOverlay,
-          this.state.focusIndex
+          uuidSuggestionsOverlay.current,
+          focusIndex
         ),
       }),
     }
   }
 
-  renderControl = () => {
-    let { singleLine, style, inputComponent: CustomInput } = this.props
-    let inputProps = this.getInputProps()
+  const renderControl = () => {
+    let { singleLine, style, inputComponent: CustomInput } = mergedProps
+    let inputProps = getInputProps()
 
     return (
       <div {...style('control')}>
-        {this.renderHighlighter()}
+        {renderHighlighter()}
         {CustomInput
-          ? <CustomInput ref={this.setInputRef} {...inputProps} />
+          ? <CustomInput ref={setInputRef} {...inputProps} />
           : singleLine
-            ? this.renderInput(inputProps)
-            : this.renderTextarea(inputProps)
+            ? renderInput(inputProps)
+            : renderTextarea(inputProps)
         }
       </div>
     )
   }
 
-  renderInput = (props) => {
-    return <input type="text" ref={this.setInputRef} {...props} />
+  const renderInput = (props) => {
+    return <input type="text" ref={setInputRef} {...props} />
   }
 
-  renderTextarea = (props) => {
-    return <textarea ref={this.setInputRef} {...props} />
+  const renderTextarea = (props) => {
+    return <textarea ref={setInputRef} {...props} />
   }
 
-  setInputRef = (el) => {
-    this.inputElement = el
-    const { inputRef } = this.props
+  const setInputRef = (el) => {
+    inputElementRef.current = el
+    const { inputRef } = mergedProps
     if (typeof inputRef === 'function') {
       inputRef(el)
     } else if (inputRef) {
@@ -264,119 +235,122 @@ class MentionsInput extends React.Component {
     }
   }
 
-  setSuggestionsElement = (el) => {
-    this.suggestionsElement = el
+  const setSuggestionsElement = (el) => {
+    suggestionsElementRef.current = el
   }
 
-  renderSuggestionsOverlay = () => {
-    if (!isNumber(this.state.selectionStart)) {
+  const renderSuggestionsOverlay = () => {
+    if (!isNumber(selectionStart)) {
       // do not show suggestions when the input does not have the focus
       return null
     }
 
-    const { position, left, top, right } = this.state.suggestionsPosition
+    const { position, left, top, right } = suggestionsPosition
 
     const suggestionsNode = (
       <SuggestionsOverlay
-        id={this.uuidSuggestionsOverlay}
-        style={this.props.style('suggestions')}
+        id={uuidSuggestionsOverlay.current}
+        style={mergedProps.style('suggestions')}
         position={position}
         left={left}
         top={top}
         right={right}
-        focusIndex={this.state.focusIndex}
-        scrollFocusedIntoView={this.state.scrollFocusedIntoView}
-        containerRef={this.setSuggestionsElement}
-        suggestions={this.state.suggestions}
-        customSuggestionsContainer={this.props.customSuggestionsContainer}
-        onSelect={this.addMention}
-        onMouseDown={this.handleSuggestionsMouseDown}
-        onMouseEnter={this.handleSuggestionsMouseEnter}
-        isLoading={this.isLoading()}
-        isOpened={this.isOpened()}
-        ignoreAccents={this.props.ignoreAccents}
-        a11ySuggestionsListLabel={this.props.a11ySuggestionsListLabel}
+        focusIndex={focusIndex}
+        scrollFocusedIntoView={scrollFocusedIntoView}
+        containerRef={setSuggestionsElement}
+        suggestions={suggestions}
+        customSuggestionsContainer={mergedProps.customSuggestionsContainer}
+        onSelect={addMention}
+        onMouseDown={handleSuggestionsMouseDown}
+        onMouseEnter={handleSuggestionsMouseEnter}
+        isLoading={isLoading()}
+        isOpened={isOpened()}
+        ignoreAccents={mergedProps.ignoreAccents}
+        a11ySuggestionsListLabel={mergedProps.a11ySuggestionsListLabel}
       >
-        {this.props.children}
+        {mergedProps.children}
       </SuggestionsOverlay>
     )
-    if (this.props.suggestionsPortalHost) {
+    if (mergedProps.suggestionsPortalHost) {
       return ReactDOM.createPortal(
         suggestionsNode,
-        this.props.suggestionsPortalHost
+        mergedProps.suggestionsPortalHost
       )
     } else {
       return suggestionsNode
     }
   }
 
-  renderHighlighter = () => {
-    const { selectionStart, selectionEnd } = this.state
-    const { singleLine, children, value, style } = this.props
+  const renderHighlighter = () => {
+    const { singleLine, children, value, style } = mergedProps
 
     return (
       <Highlighter
-        containerRef={this.setHighlighterElement}
+        containerRef={setHighlighterElement}
         style={style('highlighter')}
         value={value}
         singleLine={singleLine}
         selectionStart={selectionStart}
         selectionEnd={selectionEnd}
-        onCaretPositionChange={this.handleCaretPositionChange}
+        onCaretPositionChange={handleCaretPositionChange}
       >
         {children}
       </Highlighter>
     )
   }
 
-  setHighlighterElement = (el) => {
-    this.highlighterElement = el
+  const setHighlighterElement = (el) => {
+    highlighterElementRef.current = el
   }
 
-  handleCaretPositionChange = (position) => {
-    this.setState({ caretPosition: position })
+  const handleCaretPositionChange = (position) => {
+    setCaretPosition(position)
   }
 
   // Returns the text to set as the value of the textarea with all markups removed
-  getPlainText = () => {
+  const getPlainTextValue = () => {
     return getPlainText(
-      this.props.value || '',
-      readConfigFromChildren(this.props.children)
+      mergedProps.value || '',
+      readConfigFromChildren(mergedProps.children)
     )
   }
 
-  executeOnChange = (event, ...args) => {
-    if (this.props.onChange) {
-      return this.props.onChange(event, ...args)
+  const executeOnChange = (event, ...args) => {
+    if (mergedProps.onChange) {
+      return mergedProps.onChange(event, ...args)
     }
 
-    if (this.props.valueLink) {
-      return this.props.valueLink.requestChange(event.target.value, ...args)
+    if (mergedProps.valueLink) {
+      return mergedProps.valueLink.requestChange(event.target.value, ...args)
     }
   }
 
-  handlePaste(event) {
-    if (event.target !== this.inputElement) {
+  const handlePaste = (event) => {
+    if (event.target !== inputElementRef.current) {
       return
     }
-    if (!this.supportsClipboardActions(event)) {
+    if (!supportsClipboardActions(event)) {
       return
     }
 
     event.preventDefault()
 
-    const { selectionStart, selectionEnd } = this.state
-    const { value, children } = this.props
+    const { value, children } = mergedProps
 
     const config = readConfigFromChildren(children)
+
+    // use the actual selectionStart & selectionEnd instead of the one stored
+    // in state to ensure copy & paste also works on disabled inputs & textareas
+    const currentSelectionStart = event.target.selectionStart
+    const currentSelectionEnd = event.target.selectionEnd
 
     const markupStartIndex = mapPlainTextIndex(
       value,
       config,
-      selectionStart,
+      currentSelectionStart,
       'START'
     )
-    const markupEndIndex = mapPlainTextIndex(value, config, selectionEnd, 'END')
+    const markupEndIndex = mapPlainTextIndex(value, config, currentSelectionEnd, 'END')
 
     const pastedMentions = event.clipboardData.getData('text/react-mentions')
     const pastedData = event.clipboardData.getData('text/plain')
@@ -392,7 +366,7 @@ class MentionsInput extends React.Component {
 
     const eventMock = { target: { ...event.target, value: newValue } }
 
-    this.executeOnChange(
+    executeOnChange(
       eventMock,
       newValue,
       newPlainTextValue,
@@ -403,24 +377,22 @@ class MentionsInput extends React.Component {
     const startOfMention = findStartOfMentionInPlainText(
       value,
       config,
-      selectionStart
+      currentSelectionStart
     )
     const nextPos =
-      (startOfMention || selectionStart) +
+      (startOfMention || currentSelectionStart) +
       getPlainText(pastedMentions || pastedData, config).length
-    this.setState({
-      selectionStart: nextPos,
-      selectionEnd: nextPos,
-      setSelectionAfterHandlePaste: true,
-    })
+    setSelectionStart(nextPos)
+    setSelectionEnd(nextPos)
+    setSetSelectionAfterHandlePaste(true)
   }
 
-  saveSelectionToClipboard(event) {
+  const saveSelectionToClipboard = (event) => {
     // use the actual selectionStart & selectionEnd instead of the one stored
     // in state to ensure copy & paste also works on disabled inputs & textareas
-    const selectionStart = this.inputElement.selectionStart
-    const selectionEnd = this.inputElement.selectionEnd
-    const { children, value } = this.props
+    const selectionStart = inputElementRef.current.selectionStart
+    const selectionEnd = inputElementRef.current.selectionEnd
+    const { children, value } = mergedProps
 
     const config = readConfigFromChildren(children)
 
@@ -442,47 +414,51 @@ class MentionsInput extends React.Component {
     )
   }
 
-  supportsClipboardActions(event) {
+  const supportsClipboardActions = (event) => {
     return !!event.clipboardData
   }
 
-  handleCopy(event) {
-    if (event.target !== this.inputElement) {
+  const handleCopy = (event) => {
+    if (event.target !== inputElementRef.current) {
       return
     }
-    if (!this.supportsClipboardActions(event)) {
+    if (!supportsClipboardActions(event)) {
       return
     }
 
     event.preventDefault()
 
-    this.saveSelectionToClipboard(event)
+    saveSelectionToClipboard(event)
   }
 
-  handleCut(event) {
-    if (event.target !== this.inputElement) {
+  const handleCut = (event) => {
+    if (event.target !== inputElementRef.current) {
       return
     }
-    if (!this.supportsClipboardActions(event)) {
+    if (!supportsClipboardActions(event)) {
       return
     }
 
     event.preventDefault()
 
-    this.saveSelectionToClipboard(event)
+    saveSelectionToClipboard(event)
 
-    const { selectionStart, selectionEnd } = this.state
-    const { children, value } = this.props
+    const { children, value } = mergedProps
 
     const config = readConfigFromChildren(children)
+
+    // use the actual selectionStart & selectionEnd instead of the one stored
+    // in state to ensure copy & paste also works on disabled inputs & textareas
+    const currentSelectionStart = event.target.selectionStart
+    const currentSelectionEnd = event.target.selectionEnd
 
     const markupStartIndex = mapPlainTextIndex(
       value,
       config,
-      selectionStart,
+      currentSelectionStart,
       'START'
     )
-    const markupEndIndex = mapPlainTextIndex(value, config, selectionEnd, 'END')
+    const markupEndIndex = mapPlainTextIndex(value, config, currentSelectionEnd, 'END')
 
     const newValue = [
       value.slice(0, markupStartIndex),
@@ -494,7 +470,7 @@ class MentionsInput extends React.Component {
       target: { ...event.target, value: newPlainTextValue },
     }
 
-    this.executeOnChange(
+    executeOnChange(
       eventMock,
       newValue,
       newPlainTextValue,
@@ -503,7 +479,7 @@ class MentionsInput extends React.Component {
   }
 
   // Handle input element's change event
-  handleChange = (ev) => {
+  const handleChange = (ev) => {
     isComposing = false
     if (isIE()) {
       // if we are inside iframe, we need to find activeElement within its contentDocument
@@ -516,17 +492,17 @@ class MentionsInput extends React.Component {
       }
     }
 
-    const value = this.props.value || ''
-    const config = readConfigFromChildren(this.props.children)
+    const value = mergedProps.value || ''
+    const config = readConfigFromChildren(mergedProps.children)
 
     let newPlainTextValue = ev.target.value
 
-    let selectionStartBefore = this.state.selectionStart;
+    let selectionStartBefore = selectionStart;
     if(selectionStartBefore == null) {
       selectionStartBefore = ev.target.selectionStart;
     }
 
-    let selectionEndBefore = this.state.selectionEnd;
+    let selectionEndBefore = selectionEnd;
     if(selectionEndBefore == null) {
       selectionEndBefore = ev.target.selectionEnd;
     }
@@ -547,79 +523,75 @@ class MentionsInput extends React.Component {
     newPlainTextValue = getPlainText(newValue, config)
 
     // Save current selection after change to be able to restore caret position after rerendering
-    let selectionStart = ev.target.selectionStart
-    let selectionEnd = ev.target.selectionEnd
-    let setSelectionAfterMentionChange = false
+    let newSelectionStart = ev.target.selectionStart
+    let newSelectionEnd = ev.target.selectionEnd
+    let newSetSelectionAfterMentionChange = false
 
     // Adjust selection range in case a mention will be deleted by the characters outside of the
     // selection range that are automatically deleted
     let startOfMention = findStartOfMentionInPlainText(
       value,
       config,
-      selectionStart
+      newSelectionStart
     )
 
     if (
       startOfMention !== undefined &&
-      this.state.selectionEnd > startOfMention
+      selectionEnd > startOfMention
     ) {
       // only if a deletion has taken place
-      selectionStart =
+      newSelectionStart =
         startOfMention + (ev.nativeEvent.data ? ev.nativeEvent.data.length : 0)
-      selectionEnd = selectionStart
-      setSelectionAfterMentionChange = true
+      newSelectionEnd = newSelectionStart
+      newSetSelectionAfterMentionChange = true
     }
 
-    this.setState({
-      selectionStart,
-      selectionEnd,
-      setSelectionAfterMentionChange: setSelectionAfterMentionChange,
-    })
+    setSelectionStart(newSelectionStart)
+    setSelectionEnd(newSelectionEnd)
+    setSetSelectionAfterMentionChange(newSetSelectionAfterMentionChange)
 
     let mentions = getMentions(newValue, config)
 
-    if (ev.nativeEvent.isComposing && selectionStart === selectionEnd) {
-      this.updateMentionsQueries(this.inputElement.value, selectionStart)
+    if (ev.nativeEvent.isComposing && newSelectionStart === newSelectionEnd) {
+      updateMentionsQueries(inputElementRef.current.value, newSelectionStart)
     }
 
     // Propagate change
     // let handleChange = this.getOnChange(this.props) || emptyFunction;
     let eventMock = { target: { value: newValue } }
     // this.props.onChange.call(this, eventMock, newValue, newPlainTextValue, mentions);
-    this.executeOnChange(eventMock, newValue, newPlainTextValue, mentions)
+    executeOnChange(eventMock, newValue, newPlainTextValue, mentions)
   }
 
   // Handle input element's select event
-  handleSelect = (ev) => {
+  const handleSelect = (ev) => {
     // keep track of selection range / caret position
-    this.setState({
-      selectionStart: ev.target.selectionStart,
-      selectionEnd: ev.target.selectionEnd,
-    })
+    setSelectionStart(ev.target.selectionStart)
+    setSelectionEnd(ev.target.selectionEnd)
 
     // do nothing while a IME composition session is active
     if (isComposing) return
 
     // refresh suggestions queries
-    const el = this.inputElement
+    const el = inputElementRef.current
     if (ev.target.selectionStart === ev.target.selectionEnd) {
-      this.updateMentionsQueries(el.value, ev.target.selectionStart)
+      updateMentionsQueries(el.value, ev.target.selectionStart)
     } else {
-      this.clearSuggestions()
+      clearSuggestions()
     }
 
     // sync highlighters scroll position
-    this.updateHighlighterScroll()
+    updateHighlighterScroll()
 
-    this.props.onSelect(ev)
+    mergedProps.onSelect(ev)
   }
 
-  handleKeyDown = (ev) => {
+  const handleKeyDown = (ev) => {
     // do not intercept key events if the suggestions overlay is not shown
-    const suggestionsCount = countSuggestions(this.state.suggestions)
+    const suggestionsCount = countSuggestions(suggestions)
 
-    if (suggestionsCount === 0 || !this.suggestionsElement) {
-      this.props.onKeyDown(ev)
+    if (suggestionsCount === 0 || !suggestionsElementRef.current) {
+      mergedProps.onKeyDown(ev)
 
       return
     }
@@ -631,23 +603,23 @@ class MentionsInput extends React.Component {
 
     switch (ev.keyCode) {
       case KEY.ESC: {
-        this.clearSuggestions()
+        clearSuggestions()
         return
       }
       case KEY.DOWN: {
-        this.shiftFocus(+1)
+        shiftFocus(+1)
         return
       }
       case KEY.UP: {
-        this.shiftFocus(-1)
+        shiftFocus(-1)
         return
       }
       case KEY.RETURN: {
-        this.selectFocused()
+        selectFocused()
         return
       }
       case KEY.TAB: {
-        this.selectFocused()
+        selectFocused()
         return
       }
       default: {
@@ -656,19 +628,16 @@ class MentionsInput extends React.Component {
     }
   }
 
-  shiftFocus = (delta) => {
-    const suggestionsCount = countSuggestions(this.state.suggestions)
+  const shiftFocus = (delta) => {
+    const suggestionsCount = countSuggestions(suggestions)
 
-    this.setState({
-      focusIndex:
-        (suggestionsCount + this.state.focusIndex + delta) % suggestionsCount,
-      scrollFocusedIntoView: true,
-    })
+    setFocusIndex(
+      (suggestionsCount + focusIndex + delta) % suggestionsCount
+    )
+    setScrollFocusedIntoView(true)
   }
 
-  selectFocused = () => {
-    const { suggestions, focusIndex } = this.state
-
+  const selectFocused = () => {
     const { result, queryInfo } = Object.values(suggestions).reduce(
       (acc, { results, queryInfo }) => [
         ...acc,
@@ -677,64 +646,62 @@ class MentionsInput extends React.Component {
       []
     )[focusIndex]
 
-    this.addMention(result, queryInfo)
+    addMention(result, queryInfo)
 
-    this.setState({
-      focusIndex: 0,
-    })
+    setFocusIndex(0)
   }
 
-  handleBlur = (ev) => {
-    const clickedSuggestion = this._suggestionsMouseDown
-    this._suggestionsMouseDown = false
+  const handleBlur = (ev) => {
+    const clickedSuggestion = suggestionsMouseDownRef.current
+    suggestionsMouseDownRef.current = false
 
     // only reset selection if the mousedown happened on an element
     // other than the suggestions overlay
     if (!clickedSuggestion) {
-      this.setState({
-        selectionStart: null,
-        selectionEnd: null,
-      })
+      setSelectionStart(null)
+      setSelectionEnd(null)
     }
 
     window.setTimeout(() => {
-      this.updateHighlighterScroll()
+      updateHighlighterScroll()
     }, 1)
 
-    this.props.onBlur(ev, clickedSuggestion)
+    mergedProps.onBlur(ev, clickedSuggestion)
   }
 
-  handleSuggestionsMouseDown = (ev) => {
-    this._suggestionsMouseDown = true
+  const handleSuggestionsMouseDown = (ev) => {
+    suggestionsMouseDownRef.current = true
   }
 
-  handleSuggestionsMouseEnter = (focusIndex) => {
-    this.setState({
-      focusIndex,
-      scrollFocusedIntoView: false,
-    })
+  const handleSuggestionsMouseEnter = (newFocusIndex) => {
+    setFocusIndex(newFocusIndex)
+    setScrollFocusedIntoView(false)
   }
 
-  updateSuggestionsPosition = () => {
-    let { caretPosition } = this.state
+  const updateSuggestionsPosition = useCallback(() => {
+    let currentCaretPosition = caretPosition
     const {
       suggestionsPortalHost,
       allowSuggestionsAboveCursor,
       forceSuggestionsAboveCursor,
-    } = this.props
+    } = {
+      suggestionsPortalHost: mergedProps.suggestionsPortalHost,
+      allowSuggestionsAboveCursor: mergedProps.allowSuggestionsAboveCursor,
+      forceSuggestionsAboveCursor: mergedProps.forceSuggestionsAboveCursor,
+    }
 
-    if (!caretPosition || !this.suggestionsElement) {
+    if (!currentCaretPosition || !suggestionsElementRef.current) {
       return
     }
 
-    let suggestions = this.suggestionsElement
-    let highlighter = this.highlighterElement
+    let suggestions = suggestionsElementRef.current
+    let highlighter = highlighterElementRef.current
     // first get viewport-relative position (highlighter is offsetParent of caret):
     const caretOffsetParentRect = highlighter.getBoundingClientRect()
     const caretHeight = getComputedStyleLengthProp(highlighter, 'font-size')
     const viewportRelative = {
-      left: caretOffsetParentRect.left + caretPosition.left,
-      top: caretOffsetParentRect.top + caretPosition.top + caretHeight,
+      left: caretOffsetParentRect.left + currentCaretPosition.left,
+      top: caretOffsetParentRect.top + currentCaretPosition.top + caretHeight,
     }
     const viewportHeight = Math.max(
       document.documentElement.clientHeight,
@@ -782,10 +749,10 @@ class MentionsInput extends React.Component {
         position.top = top
       }
     } else {
-      let left = caretPosition.left - highlighter.scrollLeft
-      let top = caretPosition.top - highlighter.scrollTop
+      let left = currentCaretPosition.left - highlighter.scrollLeft
+      let top = currentCaretPosition.top - highlighter.scrollTop
       // guard for mentions suggestions list clipped by right edge of window
-      if (left + suggestions.offsetWidth > this.containerElement.offsetWidth) {
+      if (left + suggestions.offsetWidth > containerElementRef.current.offsetWidth) {
         position.right = 0
       } else {
         position.left = left
@@ -810,21 +777,19 @@ class MentionsInput extends React.Component {
     }
 
     if (
-      position.left === this.state.suggestionsPosition.left &&
-      position.top === this.state.suggestionsPosition.top &&
-      position.position === this.state.suggestionsPosition.position
+      position.left === suggestionsPosition.left &&
+      position.top === suggestionsPosition.top &&
+      position.position === suggestionsPosition.position
     ) {
       return
     }
 
-    this.setState({
-      suggestionsPosition: position,
-    })
-  }
+    setSuggestionsPosition(position)
+  }, [caretPosition, suggestionsPosition])
 
-  updateHighlighterScroll = () => {
-    const input = this.inputElement
-    const highlighter = this.highlighterElement
+  const updateHighlighterScroll = useCallback(() => {
+    const input = inputElementRef.current
+    const highlighter = highlighterElementRef.current
     if (!input || !highlighter) {
       // since the invocation of this function is deferred,
       // the whole component may have been unmounted in the meanwhile
@@ -833,41 +798,39 @@ class MentionsInput extends React.Component {
     highlighter.scrollLeft = input.scrollLeft
     highlighter.scrollTop = input.scrollTop
     highlighter.height = input.height
-  }
+  }, [])
 
-  handleCompositionStart = () => {
+  const handleCompositionStart = () => {
     isComposing = true
   }
 
-  handleCompositionEnd = () => {
+  const handleCompositionEnd = () => {
     isComposing = false
   }
 
-  setSelection = (selectionStart, selectionEnd) => {
-    if (selectionStart === null || selectionEnd === null) return
+  const setSelection = (newSelectionStart, newSelectionEnd) => {
+    if (newSelectionStart === null || newSelectionEnd === null) return
 
-    const el = this.inputElement
+    const el = inputElementRef.current
     if (el.setSelectionRange) {
-      el.setSelectionRange(selectionStart, selectionEnd)
+      el.setSelectionRange(newSelectionStart, newSelectionEnd)
     } else if (el.createTextRange) {
       const range = el.createTextRange()
       range.collapse(true)
-      range.moveEnd('character', selectionEnd)
-      range.moveStart('character', selectionStart)
+      range.moveEnd('character', newSelectionEnd)
+      range.moveStart('character', newSelectionStart)
       range.select()
     }
   }
 
-  updateMentionsQueries = (plainTextValue, caretPosition) => {
+  const updateMentionsQueries = (plainTextValue, caretPosition) => {
     // Invalidate previous queries. Async results for previous queries will be neglected.
-    this._queryId++
-    this.suggestions = {}
-    this.setState({
-      suggestions: {},
-    })
+    queryIdRef.current++
+    suggestionsRef.current = {}
+    setSuggestions({})
 
-    const value = this.props.value || ''
-    const { children } = this.props
+    const value = mergedProps.value || ''
+    const { children } = mergedProps
     const config = readConfigFromChildren(children)
 
     const positionInValue = mapPlainTextIndex(
@@ -899,12 +862,12 @@ class MentionsInput extends React.Component {
         return
       }
 
-      const regex = makeTriggerRegex(child.props.trigger, this.props)
+      const regex = makeTriggerRegex(child.props.trigger, mergedProps)
       const match = substring.match(regex)
       if (match) {
         const querySequenceStart =
           substringStartIndex + substring.indexOf(match[1], match.index)
-        this.queryData(
+        queryData(
           match[2],
           childIndex,
           querySequenceStart,
@@ -915,31 +878,29 @@ class MentionsInput extends React.Component {
     })
   }
 
-  clearSuggestions = () => {
+  const clearSuggestions = () => {
     // Invalidate previous queries. Async results for previous queries will be neglected.
-    this._queryId++
-    this.suggestions = {}
-    this.setState({
-      suggestions: {},
-      focusIndex: 0,
-    })
+    queryIdRef.current++
+    suggestionsRef.current = {}
+    setSuggestions({})
+    setFocusIndex(0)
   }
 
-  queryData = (
+  const queryData = (
     query,
     childIndex,
     querySequenceStart,
     querySequenceEnd,
     plainTextValue
   ) => {
-    const { children, ignoreAccents } = this.props
+    const { children, ignoreAccents } = mergedProps
     const mentionChild = Children.toArray(children)[childIndex]
     const provideData = getDataProvider(mentionChild.props.data, ignoreAccents)
     const syncResult = provideData(
       query,
-      this.updateSuggestions.bind(
+      updateSuggestions.bind(
         null,
-        this._queryId,
+        queryIdRef.current,
         childIndex,
         query,
         querySequenceStart,
@@ -948,8 +909,8 @@ class MentionsInput extends React.Component {
       )
     )
     if (syncResult instanceof Array) {
-      this.updateSuggestions(
-        this._queryId,
+      updateSuggestions(
+        queryIdRef.current,
         childIndex,
         query,
         querySequenceStart,
@@ -960,7 +921,7 @@ class MentionsInput extends React.Component {
     }
   }
 
-  updateSuggestions = (
+  const updateSuggestions = (
     queryId,
     childIndex,
     query,
@@ -970,12 +931,12 @@ class MentionsInput extends React.Component {
     results
   ) => {
     // neglect async results from previous queries
-    if (queryId !== this._queryId) return
+    if (queryId !== queryIdRef.current) return
 
     // save in property so that multiple sync state updates from different mentions sources
     // won't overwrite each other
-    this.suggestions = {
-      ...this.suggestions,
+    suggestionsRef.current = {
+      ...suggestionsRef.current,
       [childIndex]: {
         queryInfo: {
           childIndex,
@@ -988,25 +949,23 @@ class MentionsInput extends React.Component {
       },
     }
 
-    const { focusIndex } = this.state
-    const suggestionsCount = countSuggestions(this.suggestions)
-    this.setState({
-      suggestions: this.suggestions,
-      focusIndex:
-        focusIndex >= suggestionsCount
-          ? Math.max(suggestionsCount - 1, 0)
-          : focusIndex,
-    })
+    const suggestionsCount = countSuggestions(suggestionsRef.current)
+    setSuggestions(suggestionsRef.current)
+    setFocusIndex(
+      focusIndex >= suggestionsCount
+        ? Math.max(suggestionsCount - 1, 0)
+        : focusIndex
+    )
   }
 
-  addMention = (
+  const addMention = (
     { id, display },
     { childIndex, querySequenceStart, querySequenceEnd, plainTextValue }
   ) => {
     // Insert mention in the marked up value at the correct position
-    const value = this.props.value || ''
-    const config = readConfigFromChildren(this.props.children)
-    const mentionsChild = Children.toArray(this.props.children)[childIndex]
+    const value = mergedProps.value || ''
+    const config = readConfigFromChildren(mergedProps.children)
+    const mentionsChild = Children.toArray(mergedProps.children)[childIndex]
     const {
       markup,
       displayTransform,
@@ -1025,18 +984,16 @@ class MentionsInput extends React.Component {
     const newValue = spliceString(value, start, end, insert)
 
     // Refocus input and set caret position to end of mention
-    this.inputElement.focus()
+    inputElementRef.current.focus()
 
     let displayValue = displayTransform(id, display)
     if (appendSpaceOnAdd) {
       displayValue += ' '
     }
     const newCaretPosition = querySequenceStart + displayValue.length
-    this.setState({
-      selectionStart: newCaretPosition,
-      selectionEnd: newCaretPosition,
-      setSelectionAfterMentionChange: true,
-    })
+    setSelectionStart(newCaretPosition)
+    setSelectionEnd(newCaretPosition)
+    setSetSelectionAfterMentionChange(true)
 
     // Propagate change
     const eventMock = { target: { value: newValue } }
@@ -1048,29 +1005,34 @@ class MentionsInput extends React.Component {
       displayValue
     )
 
-    this.executeOnChange(eventMock, newValue, newPlainTextValue, mentions)
+    executeOnChange(eventMock, newValue, newPlainTextValue, mentions)
 
     if (onAdd) {
       onAdd(id, display, start, end)
     }
 
     // Make sure the suggestions overlay is closed
-    this.clearSuggestions()
+    clearSuggestions()
   }
 
-  isLoading = () => {
+  const isLoading = () => {
     let isLoading = false
-    React.Children.forEach(this.props.children, function(child) {
+    React.Children.forEach(mergedProps.children, function(child) {
       isLoading = isLoading || (child && child.props.isLoading)
     })
     return isLoading
   }
 
-  isOpened = () =>
-    isNumber(this.state.selectionStart) &&
-    (countSuggestions(this.state.suggestions) !== 0 || this.isLoading())
+  const isOpened = () =>
+    isNumber(selectionStart) &&
+    (countSuggestions(suggestions) !== 0 || isLoading())
 
-  _queryId = 0
+  return (
+    <div ref={setContainerElement} {...mergedProps.style}>
+      {renderControl()}
+      {renderSuggestionsOverlay()}
+    </div>
+  )
 }
 
 /**
